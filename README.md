@@ -23,7 +23,7 @@ Uygulama tarayıcıyı kendisi indirmez; sistemde kurulu olanı bulur. Tarayıc�
 1. Son sürümü indirip çalıştırın:
    - **Windows (kurulum):** [WhatsApp-Gonderici-kurulum.exe](https://github.com/megavolkan/whatsapp-gonderici/releases/latest/download/WhatsApp-Gonderici-kurulum.exe)
    - **Windows (portable, kurulumsuz):** [WhatsApp-Gonderici-portable.exe](https://github.com/megavolkan/whatsapp-gonderici/releases/latest/download/WhatsApp-Gonderici-portable.exe)
-   - **macOS (Apple Silicon):** [WhatsApp-Gonderici-arm64.dmg](https://github.com/megavolkan/whatsapp-gonderici/releases/latest/download/WhatsApp-Gonderici-arm64.dmg)
+   - **macOS 13+ (Apple Silicon):** [WhatsApp-Gonderici-arm64.dmg](https://github.com/megavolkan/whatsapp-gonderici/releases/latest/download/WhatsApp-Gonderici-arm64.dmg)
 
    Bu bağlantılar her zaman en son sürümü indirir. Sürüm notları ve önceki sürümler: [Releases](https://github.com/megavolkan/whatsapp-gonderici/releases).
 2. İmzasız uygulama uyarısı alırsanız: Mac'te uygulamaya sağ tıklayıp **Aç** deyin, Windows'ta SmartScreen uyarısında **Ek bilgi → Yine de çalıştır** seçin.
@@ -131,7 +131,8 @@ Her sonuç anında, liste dosyasının yanına **senaryoya özel** bir dosyaya y
 - Uygulama kapansa ya da gönderim durdurulsa bile aynı liste tekrar seçildiğinde **o senaryoda başarılı gönderilenler atlanır**, kalanlardan devam edilir.
 - Her senaryonun kendi kaydı olduğundan, aynı listeyle önce mesaj sonra dosya göndermek birbirini etkilemez.
 - Hangi numaraya ne zaman, hangi sonuçla gönderim yapıldığının kaydı elinizde olur.
-- Bir senaryoyu baştan göndermek isterseniz ilgili `.<senaryo>.sonuclar.json` dosyasını silmeniz yeterlidir.
+- Bir senaryoyu baştan göndermek isterseniz **Gönderim Geçmişini Temizle** düğmesini kullanın (yalnızca geçmiş varsa görünür). Onayınızdan sonra yalnızca açık listenin seçili senaryodaki sonuç dosyası Çöp Kutusu'na (Windows'ta Geri Dönüşüm Kutusu'na) taşınır. **Dikkat:** Bundan sonra gönderimi başlatırsanız daha önce başarılı olan kişilere yeniden mesaj gider.
+- Geçmişi yanlışlıkla temizlediyseniz, yeni gönderim başlatmadan dosyayı eski yerine geri alıp listeyi yeniden seçin.
 
 ## Sorun giderme
 

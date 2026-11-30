@@ -1,3 +1,428 @@
+diff --git a/node_modules/whatsapp-web.js/src/Client.js b/node_modules/whatsapp-web.js/src/Client.js
+index 800109e..1decb93 100644
+--- a/node_modules/whatsapp-web.js/src/Client.js
++++ b/node_modules/whatsapp-web.js/src/Client.js
+@@ -12,7 +12,10 @@ const {
+     WAState,
+     MessageTypes,
+ } = require('./util/Constants');
+-const { ExposeAuthStore } = require('./util/Injected/AuthStore/AuthStore');
++const {
++    ExposeAuthStore,
++    ReadSocketState,
++} = require('./util/Injected/AuthStore/AuthStore');
+ const { LoadUtils } = require('./util/Injected/Utils');
+ const ChatFactory = require('./factories/ChatFactory');
+ const ContactFactory = require('./factories/ContactFactory');
+@@ -37,6 +40,10 @@ const {
+ const NoAuth = require('./authStrategies/NoAuth');
+ const { exposeFunctionIfAbsent } = require('./util/Puppeteer');
+ 
++// Sayfa yönlenirken (ör. / -> /login/) çalışan evaluate çağrılarının hataları.
++const NAVIGATION_ERROR =
++    /Execution context (was destroyed|is not available)|Cannot find context/i;
++
+ /**
+  * Starting point for interacting with the WhatsApp Web API
+  * @extends {EventEmitter}
+@@ -108,11 +115,62 @@ class Client extends EventEmitter {
+         Util.setFfmpegPath(this.options.ffmpegPath);
+     }
+ 
++    /**
++     * inject() sırasında sayfa yönlenirse yeniden dener. Daha yeni bir
++     * inject() başlamışsa işi ona bırakır.
++     * Private function
++     */
++    async injectWithRetry() {
++        for (let attempt = 1; ; attempt++) {
++            const run = (this._injectRun ?? 0) + 1;
++            try {
++                await this.inject();
++                return;
++            } catch (err) {
++                if (!NAVIGATION_ERROR.test(err?.message ?? String(err)))
++                    throw err;
++                if (this._injectRun !== run) return;
++                if (attempt >= 5) throw err;
++                await new Promise((r) => setTimeout(r, 500));
++                if (this._injectRun !== run) return;
++            }
++        }
++    }
++
++    /**
++     * Soket durumu netleşene kadar bekler. Durum 60 sn boyunca hiç
++     * okunamazsa sessizce beklemek yerine hata verir. Daha yeni bir inject()
++     * başladıysa null döner.
++     * Private function
++     */
++    async waitForSocketState(run) {
++        let lastSeen = Date.now();
++        while (this._injectRun === run) {
++            let state = null;
++            try {
++                state = await this.pupPage.evaluate(ReadSocketState);
++            } catch (err) {
++                if (!NAVIGATION_ERROR.test(err?.message ?? String(err)))
++                    throw err;
++            }
++            if (state) {
++                lastSeen = Date.now();
++                if (!['OPENING', 'UNLAUNCHED', 'PAIRING'].includes(state))
++                    return state;
++            } else if (Date.now() - lastSeen > 60000) {
++                throw new Error('WhatsApp Web bağlantı durumu okunamadı.');
++            }
++            await new Promise((r) => setTimeout(r, 250));
++        }
++        return null;
++    }
++
+     /**
+      * Injection logic
+      * Private function
+      */
+     async inject() {
++        const run = (this._injectRun = (this._injectRun ?? 0) + 1);
+         if (
+             this.options.authTimeoutMs === undefined ||
+             this.options.authTimeoutMs == 0
+@@ -141,43 +199,15 @@ class Client extends EventEmitter {
+         const pairWithPhoneNumber = this.options.pairWithPhoneNumber;
+         const version = await this.getWWebVersion();
+ 
+-        await this.pupPage.evaluate(ExposeAuthStore);
+-
+-        const needAuthentication = await this.pupPage.evaluate(async () => {
+-            let state = window.require('WAWebSocketModel').Socket.state;
++        const socketState = await this.waitForSocketState(run);
++        if (this._injectRun !== run) return;
++        const needAuthentication =
++            socketState === 'UNPAIRED' || socketState === 'UNPAIRED_IDLE';
+ 
+-            if (
+-                state === 'OPENING' ||
+-                state === 'UNLAUNCHED' ||
+-                state === 'PAIRING'
+-            ) {
+-                // wait till state changes
+-                await new Promise((r) => {
+-                    window
+-                        .require('WAWebSocketModel')
+-                        .Socket.on(
+-                            'change:state',
+-                            function waitTillInit(_AppState, state) {
+-                                if (
+-                                    state !== 'OPENING' &&
+-                                    state !== 'UNLAUNCHED' &&
+-                                    state !== 'PAIRING'
+-                                ) {
+-                                    window
+-                                        .require('WAWebSocketModel')
+-                                        .Socket.off(
+-                                            'change:state',
+-                                            waitTillInit,
+-                                        );
+-                                    r();
+-                                }
+-                            },
+-                        );
+-                });
+-            }
+-            state = window.require('WAWebSocketModel').Socket.state;
+-            return state == 'UNPAIRED' || state == 'UNPAIRED_IDLE';
+-        });
++        await this.pupPage.evaluate(ExposeAuthStore);
++        await this.pupPage.evaluate(
++            `window._wwjsReadState = ${ReadSocketState.toString()}`,
++        );
+ 
+         if (needAuthentication) {
+             const { failed, failureEventPayload, restart } =
+@@ -244,36 +274,72 @@ class Client extends EventEmitter {
+                     },
+                 );
+ 
+-                await this.pupPage.evaluate(async () => {
+-                    const registrationInfo =
+-                        await window.AuthStore.RegistrationUtils.waSignalStore.getRegistrationInfo();
+-                    const noiseKeyPair =
+-                        await window.AuthStore.RegistrationUtils.waNoiseInfo.get();
+-                    const staticKeyB64 = window.AuthStore.Base64Tools.encodeB64(
+-                        noiseKeyPair.staticKeyPair.pubKey,
+-                    );
+-                    const identityKeyB64 =
+-                        window.AuthStore.Base64Tools.encodeB64(
+-                            registrationInfo.identityKeyPair.pubKey,
+-                        );
+-                    const platform =
+-                        window.AuthStore.RegistrationUtils.DEVICE_PLATFORM;
+-                    const getQR = (ref) =>
+-                        ref +
+-                        ',' +
+-                        staticKeyB64 +
+-                        ',' +
+-                        identityKeyB64 +
+-                        ',' +
+-                        window
++                await this.pupPage.evaluate(() => {
++                    // Telefonun beklediği kod, WhatsApp'ın kendi ekranına
++                    // çizdiği koddur (Kasım 2026'dan beri başında
++                    // https://wa.me/settings/linked_devices# var). Önce o
++                    // okunur; 10 sn bulunamazsa kod eskisi gibi elle kurulur.
++                    const paintedQR = () => {
++                        for (const el of document.querySelectorAll(
++                            '[data-ref]',
++                        )) {
++                            const code = el.getAttribute('data-ref');
++                            if (/(^|#)\d+@/.test(code ?? '')) return code;
++                        }
++                        return null;
++                    };
++                    const buildQR = async () => {
++                        const ref = window.AuthStore.Conn.ref;
++                        if (!ref) return null;
++                        const registrationInfo =
++                            await window.AuthStore.RegistrationUtils.waSignalStore.getRegistrationInfo();
++                        const noiseKeyPair =
++                            await window.AuthStore.RegistrationUtils.waNoiseInfo.get();
++                        const { encodeB64 } = window.AuthStore.Base64Tools;
++                        const advSecretKey = await window
+                             .require('WAWebUserPrefsMultiDevice')
+-                            .getADVSecretKey() +
+-                        ',' +
+-                        platform;
+-                    window.onQRChangedEvent(getQR(window.AuthStore.Conn.ref)); // initial qr
+-                    window.AuthStore.Conn.on('change:ref', (_, ref) => {
+-                        window.onQRChangedEvent(getQR(ref));
+-                    }); // future QR changes
++                            .getADVSecretKey();
++                        return [
++                            ref,
++                            encodeB64(noiseKeyPair.staticKeyPair.pubKey),
++                            encodeB64(registrationInfo.identityKeyPair.pubKey),
++                            advSecretKey,
++                            window.AuthStore.RegistrationUtils.DEVICE_PLATFORM,
++                        ].join(',');
++                    };
++
++                    let lastCode = null;
++                    let lastPainted = Date.now();
++                    let busy = false;
++                    const check = async () => {
++                        if (busy) return;
++                        busy = true;
++                        try {
++                            const state = window._wwjsReadState();
++                            if (state === 'CONNECTED') {
++                                clearInterval(window._wwjsQrTimer);
++                                return;
++                            }
++                            if (state !== 'UNPAIRED') return;
++                            let code = paintedQR();
++                            if (code) {
++                                lastPainted = Date.now();
++                            } else if (Date.now() - lastPainted > 10000) {
++                                code = await buildQR();
++                            }
++                            if (code && code !== lastCode) {
++                                lastCode = code;
++                                window.onQRChangedEvent(code);
++                            }
++                        } catch (err) {
++                            console.error('QR okunamadı', err);
++                        } finally {
++                            busy = false;
++                        }
++                    };
++                    clearInterval(window._wwjsQrTimer);
++                    window._wwjsQrTimer = setInterval(check, 500);
++                    check();
+                 });
+             }
+         }
+@@ -287,7 +353,18 @@ class Client extends EventEmitter {
+                     !pairWithPhoneNumber.phoneNumber
+                 ) {
+                     // refresh qr code
+-                    window.require('WAWebCmd').Cmd.refreshQR();
++                    await this.pupPage
++                        .evaluate(() => {
++                            const bus = window.require(
++                                'WAWebBackendEventBus',
++                            )?.BackendEventBus;
++                            if (bus?.triggerRefreshQR) {
++                                bus.triggerRefreshQR();
++                            } else {
++                                window.require('WAWebCmd').Cmd.refreshQR?.();
++                            }
++                        })
++                        .catch((_) => _);
+                 }
+             },
+         );
+@@ -397,29 +474,84 @@ class Client extends EventEmitter {
+                     .catch((_) => _);
+             },
+         );
++        if (this._injectRun !== run) return;
+         await this.pupPage.evaluate(() => {
+-            window
+-                .require('WAWebSocketModel')
+-                .Socket.on('change:state', (_AppState, state) => {
+-                    window.onAuthAppStateChangedEvent(state);
+-                });
+-            window
+-                .require('WAWebSocketModel')
+-                .Socket.on('change:hasSynced', () => {
+-                    window.onAppStateHasSyncedEvent();
+-                });
++            // Yeniden enjeksiyonda dinleyiciler birikmesin.
++            clearInterval(window._wwjsSocketTimer);
++            for (const [obj, event, fn] of window._wwjsListeners ?? []) {
++                obj.off(event, fn);
++            }
++            window._wwjsListeners = [];
++            const listen = (obj, event, fn) => {
++                obj.on(event, fn);
++                window._wwjsListeners.push([obj, event, fn]);
++            };
++
+             const Cmd = window.require('WAWebCmd').Cmd;
+-            Cmd.on('offline_progress_update_from_bridge', () => {
++            listen(Cmd, 'offline_progress_update_from_bridge', () => {
+                 window.onOfflineProgressUpdateEvent(
+                     window.AuthStore.OfflineMessageHandler.getOfflineDeliveryProgress(),
+                 );
+             });
+-            Cmd.on('logout', async () => {
++            listen(Cmd, 'logout', async () => {
+                 await window.onLogoutEvent();
+             });
+-            Cmd.on('logout_from_bridge', async () => {
++            listen(Cmd, 'logout_from_bridge', async () => {
+                 await window.onLogoutEvent();
+             });
++
++            const notifySynced = () => {
++                window._wwjsSyncNotified = true;
++                window.onAppStateHasSyncedEvent();
++            };
++
++            // Senkron yalnızca gerçek soket modelinden bildirilir: /login/
++            // sayfasında sohbet modülleri (WAWebCollections) olmadığından
++            // orada "doğrulandı" demek gönderimi bozar. Eşleştirmeden sonra
++            // sayfa yeniden yüklenirse inject() baştan çalışır; yüklenmezse
++            // aşağıdaki zamanlayıcı modelin gelmesini bekler.
++            const attachSocket = () => {
++                if (
++                    window.location.pathname.startsWith('/login') &&
++                    window._wwjsReadState() !== 'CONNECTED'
++                ) {
++                    return false;
++                }
++                let Socket = null;
++                try {
++                    Socket = window.require('WAWebSocketModel')?.Socket;
++                } catch {
++                    // Modül henüz yüklenmedi.
++                }
++                if (!Socket) return false;
++
++                listen(Socket, 'change:state', (_AppState, state) => {
++                    window.onAuthAppStateChangedEvent(state);
++                });
++                listen(Socket, 'change:hasSynced', notifySynced);
++                // Senkron dinleyiciden önce bittiyse olay bir daha gelmez.
++                if (Socket.hasSynced === true && !window._wwjsSyncNotified) {
++                    notifySynced();
++                }
++                return true;
++            };
++
++            if (attachSocket()) return;
++
++            let bus = null;
++            try {
++                bus = window.require('WAWebBackendEventBus')?.BackendEventBus;
++            } catch {
++                // Modül yoksa yalnızca QR yenileme bildirimi alınamaz.
++            }
++            if (bus) {
++                listen(bus, 'set_socket_state', (state) => {
++                    window.onAuthAppStateChangedEvent(state);
++                });
++            }
++            window._wwjsSocketTimer = setInterval(() => {
++                if (attachSocket()) clearInterval(window._wwjsSocketTimer);
++            }, 500);
+         });
+     }
+ 
+@@ -490,7 +622,7 @@ class Client extends EventEmitter {
+             referer: 'https://whatsapp.com/',
+         });
+ 
+-        await this.inject();
++        await this.injectWithRetry();
+ 
+         this.pupPage.on('framenavigated', async (frame) => {
+             if (frame.url().includes('post_logout=1') || this.lastLoggedOut) {
+@@ -500,7 +632,7 @@ class Client extends EventEmitter {
+                 await this.authStrategy.afterBrowserInitialized();
+                 this.lastLoggedOut = false;
+             }
+-            await this.inject();
++            await this.injectWithRetry();
+         });
+     }
+ 
+@@ -1973,9 +2105,7 @@ class Client extends EventEmitter {
+      * @returns {WAState}
+      */
+     async getState() {
+-        return await this.pupPage.evaluate(() => {
+-            return window.require('WAWebSocketModel').Socket.state ?? null;
+-        });
++        return await this.pupPage.evaluate(ReadSocketState);
+     }
+ 
+     /**
+diff --git a/node_modules/whatsapp-web.js/src/util/Injected/AuthStore/AuthStore.js b/node_modules/whatsapp-web.js/src/util/Injected/AuthStore/AuthStore.js
+index 9c4644d..dd3799b 100644
+--- a/node_modules/whatsapp-web.js/src/util/Injected/AuthStore/AuthStore.js
++++ b/node_modules/whatsapp-web.js/src/util/Injected/AuthStore/AuthStore.js
+@@ -1,8 +1,28 @@
+ 'use strict';
+ 
++/**
++ * Soket durumunu okur. WhatsApp Web (Kasım 2026) oturumsuz kullanıcıyı
++ * /login/ sayfasına yönlendirebiliyor; orada WAWebSocketModel yoktur, durum
++ * WAWebBackendEventBus'tan okunur. Sayfaya gönderildiği için dışarıdaki
++ * hiçbir değişkene başvurmamalıdır.
++ */
++exports.ReadSocketState = () => {
++    const modul = (ad) => {
++        try {
++            return window.require(ad);
++        } catch {
++            return null;
++        }
++    };
++    if (!window.location.pathname.startsWith('/login')) {
++        const soket = modul('WAWebSocketModel')?.Socket;
++        if (soket) return soket.state ?? null;
++    }
++    return modul('WAWebBackendEventBus')?.BackendEventBus?.socketState ?? null;
++};
++
+ exports.ExposeAuthStore = () => {
+     window.AuthStore = {};
+-    window.AuthStore.AppState = window.require('WAWebSocketModel').Socket;
+     window.AuthStore.Cmd = window.require('WAWebCmd').Cmd;
+     window.AuthStore.Conn = window.require('WAWebConnModel').Conn;
+     window.AuthStore.OfflineMessageHandler = window.require(
 diff --git a/node_modules/whatsapp-web.js/src/util/Injected/Utils.js b/node_modules/whatsapp-web.js/src/util/Injected/Utils.js
 index 540078a..e41b9d1 100644
 --- a/node_modules/whatsapp-web.js/src/util/Injected/Utils.js
@@ -13,3 +438,22 @@ index 540078a..e41b9d1 100644
          // Bot's won't reply if canonicalUrl is set (linking)
          if (botOptions) {
              delete message.canonicalUrl;
+diff --git a/node_modules/whatsapp-web.js/src/util/Puppeteer.js b/node_modules/whatsapp-web.js/src/util/Puppeteer.js
+index 54df700..6f30a0b 100644
+--- a/node_modules/whatsapp-web.js/src/util/Puppeteer.js
++++ b/node_modules/whatsapp-web.js/src/util/Puppeteer.js
+@@ -17,7 +17,13 @@ async function exposeFunctionIfAbsent(page, name, fn) {
+     if (exist) {
+         return;
+     }
+-    await page.exposeFunction(name, fn);
++    try {
++        await page.exposeFunction(name, fn);
++    } catch (err) {
++        // /login/ -> / geçişinde art arda çalışan inject() çağrıları aynı
++        // fonksiyonu eklemeye çalışabilir; zaten ekliyse sorun yoktur.
++        if (!/already exists/i.test(err?.message ?? '')) throw err;
++    }
+ }
+ 
+ module.exports = { exposeFunctionIfAbsent };

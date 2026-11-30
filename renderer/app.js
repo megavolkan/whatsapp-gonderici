@@ -26,6 +26,8 @@ let senaryo = 'kisisel-dosya';
 let listeYuklendi = false;
 let dosyaSecildi = false;
 let listeAlanAdlari = [];
+let gecmisVar = false;
+let gecmisTemizleniyor = false;
 
 function aktifSenaryo() {
     return document.querySelector('input[name="senaryo"]:checked')?.value ?? 'kisisel-dosya';
@@ -40,7 +42,9 @@ function kayitYaz(mesaj) {
 
 function butonlariGuncelle() {
     const gonderilecekVar = ogeler.some((o) => o.durum !== 'onceden-gonderildi' && o.durum !== 'basarili');
-    let gonderebilir = oturumHazir && gonderilecekVar && !gonderimSuruyor;
+    // Geçmiş temizlenirken liste, senaryo ve gönderim de kilitlenir.
+    const kilitli = gonderimSuruyor || gecmisTemizleniyor;
+    let gonderebilir = oturumHazir && gonderilecekVar && !kilitli;
 
     if (senaryo === 'mesaj') {
         gonderebilir = gonderebilir && mesajMetniAl().trim() !== '';
@@ -52,14 +56,16 @@ function butonlariGuncelle() {
     $('btn-iptal').disabled = !gonderimSuruyor;
     $('btn-cikis').disabled = !oturumHazir;
     $('btn-baglan').disabled = gonderimSuruyor;
-    $('btn-json-sec').disabled = gonderimSuruyor;
-    $('btn-dosya-sec').disabled = gonderimSuruyor;
+    $('btn-json-sec').disabled = kilitli;
+    $('btn-dosya-sec').disabled = kilitli;
+    $('btn-gecmis-temizle').disabled = kilitli;
+    $('btn-gecmis-temizle').classList.toggle('gizli', !gecmisVar);
     $('mesaj-metni').contentEditable = gonderimSuruyor ? 'false' : 'true';
     document.querySelectorAll('input[name="senaryo"]').forEach((r) => {
-        r.disabled = gonderimSuruyor;
+        r.disabled = kilitli;
     });
     ['esleme-numara', 'esleme-ad', 'esleme-dosya'].forEach((id) => {
-        $(id).disabled = gonderimSuruyor;
+        $(id).disabled = kilitli;
     });
 }
 
@@ -359,6 +365,9 @@ function tabloyuCiz() {
 function listeSonucunuUygula(sonuc, logla) {
     ogeler = sonuc.ogeler;
     listeYuklendi = true;
+    gecmisVar = sonuc.gecmisVar;
+    // Önceki listenin/turun ilerlemesi yeni yüklenen listeye ait değildir.
+    $('ilerleme-kap').classList.add('gizli');
     listeAlanAdlari = sonuc.alanAdlari;
     $('json-yolu').textContent = sonuc.listeYolu;
     eslemePaneliKur(sonuc.esleme);
@@ -436,6 +445,45 @@ $('btn-json-sec').addEventListener('click', async () => {
     tabloyuCiz();
     butonlariGuncelle();
     onizlemeGuncelle();
+});
+
+$('btn-gecmis-temizle').addEventListener('click', async () => {
+    gecmisTemizleniyor = true;
+    butonlariGuncelle();
+
+    try {
+        const sonuc = await window.api.gecmisiTemizle(senaryo);
+
+        if (sonuc.durum === 'hata') {
+            kayitYaz(`Geçmiş temizlenemedi: ${sonuc.hata}`);
+        } else if (sonuc.durum !== 'vazgecildi') {
+            kayitYaz(sonuc.durum === 'temizlendi'
+                ? 'Gönderim geçmişi temizlendi; sonuç dosyası Çöp Kutusu\'na (Windows\'ta Geri Dönüşüm Kutusu\'na) taşındı.'
+                : 'Temizlenecek gönderim geçmişi bulunamadı; liste yeniden yüklendi.');
+
+            if (sonuc.liste) {
+                listeSonucunuUygula(sonuc.liste, true);
+            } else {
+                // Liste okunamadı: eski durumlar geçersiz, yeniden seçilmeli.
+                ogeler = [];
+                listeYuklendi = false;
+                listeAlanAdlari = [];
+                gecmisVar = false;
+                $('json-yolu').textContent = 'Henüz dosya seçilmedi';
+                $('ilerleme-kap').classList.add('gizli');
+                eslemePaneliKur(null);
+                paletiKur([]);
+                kayitYaz(`Liste yeniden yüklenemedi, lütfen yeniden seçin: ${sonuc.hata}`);
+            }
+            tabloyuCiz();
+            onizlemeGuncelle();
+        }
+    } catch (error) {
+        kayitYaz(`Geçmiş temizlenemedi: ${error.message}`);
+    } finally {
+        gecmisTemizleniyor = false;
+        butonlariGuncelle();
+    }
 });
 
 $('btn-dosya-sec').addEventListener('click', async () => {
@@ -586,6 +634,12 @@ window.api.onIlerleme((ilerleme) => {
         kayitYaz(`${kim} → gönderildi ✓`);
     } else if (ilerleme.durum === 'hata') {
         kayitYaz(`${kim} → HATA: ${ilerleme.hata}`);
+    }
+
+    // İlk sonuçla birlikte sonuç dosyası oluşur; temizleme düğmesi görünür.
+    if (!gecmisVar && ['basarili', 'hata'].includes(ilerleme.durum)) {
+        gecmisVar = true;
+        butonlariGuncelle();
     }
 
     ogeDurumGuncelle(ilerleme.numara, ilerleme.durum, ilerleme.hata);

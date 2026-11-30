@@ -605,6 +605,7 @@ module.exports = {
     SENARYOLAR,
     listeYukle,
     dosyaDenetle,
+    sonucDosyaYolu,
     sonuclariOku,
     sonuclariYaz,
     numaraNormallestir,

@@ -189,6 +189,7 @@ button {
 button:hover:not(:disabled) { background: #017561; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 button.ikincil { background: #667781; }
+#btn-gecmis-temizle { margin-left: auto; }
 
 .rozet {
     display: inline-block;

@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('api', {
     oturumKapat: () => ipcRenderer.invoke('oturum-kapat'),
     listeSec: (senaryo) => ipcRenderer.invoke('liste-sec', senaryo),
     listeYenidenDogrula: (senaryo, esleme) => ipcRenderer.invoke('liste-yeniden-dogrula', senaryo, esleme),
+    gecmisiTemizle: (senaryo) => ipcRenderer.invoke('gecmisi-temizle', senaryo),
     dosyaSec: () => ipcRenderer.invoke('dosya-sec'),
     mesajOnizle: (sablon) => ipcRenderer.invoke('mesaj-onizle', sablon),
     gonderimBaslat: (ayarlar) => ipcRenderer.invoke('gonderim-baslat', ayarlar),

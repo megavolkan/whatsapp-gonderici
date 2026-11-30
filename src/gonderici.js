@@ -1,6 +1,10 @@
 const { MessageMedia } = require('whatsapp-web.js');
 const { SENARYOLAR, sonuclariOku, sonuclariYaz, mesajiOlustur } = require('./liste');
 
+// Yeni sohbet açılamazsa toplam deneme sayısı ve denemeler arası bekleme.
+const SOHBET_DENEME_LIMITI = 4;
+const SOHBET_DENEME_ARASI_SN = 3;
+
 function rastgeleGecikmeSn(min, max) {
     return min + Math.random() * Math.max(0, max - min);
 }
@@ -30,6 +34,49 @@ class Gonderici {
     }
 
     /**
+     * Mesajdan önce alıcının sohbetini hazırlar. WhatsApp Web yeni sohbeti
+     * oluşturup arayüze eklenmesini beklemeden arıyor; yetişmezse "findChat:
+     * new chat not found" hatası veriyor. Bu adımda henüz mesaj
+     * oluşturulmadığından tekrarlamak çift gönderime yol açmaz. sendMessage
+     * aynı nedenle TEKRARLANMAZ: yarıda kalan gönderim mükerrer olabilir.
+     */
+    async sohbetiHazirla(client, sohbetId) {
+        for (let deneme = 1; ; deneme++) {
+            let bulundu;
+            try {
+                bulundu = await client.pupPage.evaluate(
+                    async (id) => Boolean(await window.WWebJS.getChat(id, { getAsModel: false })),
+                    sohbetId,
+                );
+            } catch (error) {
+                if (!/new chat not found/i.test(error.message)) {
+                    throw error;
+                }
+                if (deneme < SOHBET_DENEME_LIMITI && !this.iptalEdildi) {
+                    await this.beklenebilirGecikme(SOHBET_DENEME_ARASI_SN);
+                }
+                if (this.iptalEdildi) {
+                    throw new Error('Sohbet açılırken gönderim durduruldu; mesaj gönderilmedi.');
+                }
+                if (deneme >= SOHBET_DENEME_LIMITI) {
+                    throw new Error(
+                        `WhatsApp bu kişiyle yeni sohbet açamadı (${deneme} deneme); mesaj gönderilmedi. `
+                        + `Ayrıntı: ${error.message}`,
+                    );
+                }
+                continue;
+            }
+
+            // Sohbet yoksa sendMessage hata vermeden döner ve kayıt yanlışlıkla
+            // "başarılı" sayılırdı.
+            if (!bulundu) {
+                throw new Error('WhatsApp bu kişinin sohbetini bulamadı; mesaj gönderilmedi.');
+            }
+            return;
+        }
+    }
+
+    /**
      * Bir alıcıya senaryoya göre gönderim yapar.
      *   mesaj        → yalnızca metin (boşsa hata)
      *   ayni-dosya   → ayarlardaki ortak dosya + isteğe bağlı açıklama
@@ -45,6 +92,7 @@ class Gonderici {
             if (mesaj === '') {
                 throw new Error('Bu kayıt için gönderilecek mesaj metni boş.');
             }
+            await this.sohbetiHazirla(client, kayit._serialized);
             await client.sendMessage(kayit._serialized, mesaj);
             return;
         }
@@ -56,6 +104,7 @@ class Gonderici {
         if (!media.mimetype) {
             media.mimetype = 'application/octet-stream';
         }
+        await this.sohbetiHazirla(client, kayit._serialized);
         await client.sendMessage(kayit._serialized, media, {
             caption: mesaj !== '' ? mesaj : undefined,
             sendMediaAsDocument: belgeMi || undefined,
@@ -75,7 +124,11 @@ class Gonderici {
 
         const client = this.sessionManager.client;
         const sonuclar = sonuclariOku(listeYolu, ayarlar.senaryo);
-        const bekleyenler = ogeler.filter((o) => o.durum !== 'onceden-gonderildi');
+        // Öğelerin durumu liste yüklenirken belirlenir. Liste yeniden
+        // yüklenmeden gönderim tekrar başlatılırsa önceki turda başarılı
+        // olanlara ikinci kez gönderilmesin diye sonuç dosyasına da bakılır.
+        const bekleyenler = ogeler.filter((o) => o.durum !== 'onceden-gonderildi'
+            && sonuclar[o.numara]?.durum !== 'basarili');
         // Şablondaki {sütunAdı} ifadeleri her alıcı için kendi kaydından
         // doldurulur; sonuç boşsa (dosya senaryolarında) yalnızca dosya gider.
         const sablon = String(ayarlar.mesaj ?? '');
