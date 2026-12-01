@@ -77,7 +77,8 @@
       ]
     },
     "portable": {
-      "artifactName": "WhatsApp-Gonderici-portable.exe"
+      "artifactName": "WhatsApp-Gonderici-portable.exe",
+      "unpackDirName": true
     },
     "nsis": {
       "artifactName": "WhatsApp-Gonderici-kurulum.exe",
