@@ -1,7 +1,7 @@
 const path = require('path');
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const QRCode = require('qrcode');
-const { findChrome } = require('./chrome');
+const { findChrome, tarayiciBaslatmaAyarlari } = require('./chrome');
 
 /**
  * Tek bir WhatsApp oturumunu yönetir. Oturum kimlik bilgileri LocalAuth ile
@@ -165,6 +165,14 @@ class SessionManager {
         this.enjeksiyonSuruyor = false;
         this.setStatus('baslatiliyor', { mesaj: `Tarayıcı: ${chromePath}` });
 
+        const { args, env, uyumlulukKatmani } = tarayiciBaslatmaAyarlari(chromePath);
+        if (uyumlulukKatmani) {
+            this.onEvent({
+                type: 'bilgi',
+                mesaj: `Windows uyumluluk katmanı (${uyumlulukKatmani}) tarayıcıya aktarılmadı.`,
+            });
+        }
+
         this.client = new Client({
             authStrategy: new LocalAuth({
                 clientId: sessionName,
@@ -173,7 +181,8 @@ class SessionManager {
             puppeteer: {
                 headless: true,
                 executablePath: chromePath,
-                args: ['--no-sandbox', '--disable-setuid-sandbox'],
+                args,
+                env,
             },
         });
 

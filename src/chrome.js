@@ -52,4 +52,36 @@ function findChrome() {
     return null;
 }
 
-module.exports = { findChrome };
+/**
+ * Windows, bazı programlara (ör. kurulum sihirbazı sandığı portable
+ * sarmalayıcıya) __COMPAT_LAYER ortam değişkenini ekleyebilir ve alt
+ * süreçler bunu devralır. Edge bu değişkeni görünce kendini yeniden
+ * başlatır; ilk süreç 0 koduyla kapandığından puppeteer, tarayıcı açıldığı
+ * halde "Failed to launch the browser process: Code: 0" hatası verir.
+ * Bu yüzden değişken tarayıcıya aktarılmaz ve Edge'e, yeniden başlatmayı
+ * atlatan kendi bayrağı verilir.
+ */
+function tarayiciBaslatmaAyarlari(tarayiciYolu, platform = process.platform, ortam = process.env) {
+    const args = ['--no-sandbox', '--disable-setuid-sandbox'];
+    const env = { ...ortam };
+    let uyumlulukKatmani = null;
+
+    if (platform === 'win32') {
+        // Windows'ta değişken adları büyük/küçük harfe duyarsızdır; kopyalanan
+        // düz nesne duyarlı olduğundan bütün yazımlar ayrıca aranır.
+        for (const ad of Object.keys(env)) {
+            if (ad.toUpperCase() === '__COMPAT_LAYER') {
+                uyumlulukKatmani = env[ad];
+                delete env[ad];
+            }
+        }
+
+        if (path.win32.basename(tarayiciYolu).toLowerCase() === 'msedge.exe') {
+            args.push('--edge-skip-compat-layer-relaunch');
+        }
+    }
+
+    return { args, env, uyumlulukKatmani };
+}
+
+module.exports = { findChrome, tarayiciBaslatmaAyarlari };
